@@ -157,6 +157,48 @@ public class InventoryTests
     }
 
     [Fact]
+    public void ZipRejectsPathTraversalName()
+    {
+        var ex = Assert.Throws<InventoryException>(() => ZipArchive.ValidateEntryName("../evil.xml"));
+        Assert.Contains("path traversal", ex.Message);
+        Assert.Throws<InventoryException>(() => ZipArchive.ValidateEntryName("/abs.xml"));
+        Assert.Throws<InventoryException>(() => ZipArchive.ValidateEntryName("a\\..\\b.xml"));
+    }
+
+    [Fact]
+    public void ZipRejectsOversizedUncompressedClaim()
+    {
+        // Minimální lokální + centrální záznam s obří uncompressedSize (store method, 0 bytes).
+        using var ms = new MemoryStream();
+        void U16(ushort v) { ms.WriteByte((byte)(v & 0xff)); ms.WriteByte((byte)(v >> 8)); }
+        void U32(uint v)
+        {
+            ms.WriteByte((byte)(v & 0xff));
+            ms.WriteByte((byte)((v >> 8) & 0xff));
+            ms.WriteByte((byte)((v >> 16) & 0xff));
+            ms.WriteByte((byte)((v >> 24) & 0xff));
+        }
+        var name = System.Text.Encoding.UTF8.GetBytes("bomb.txt");
+        var localOffset = (uint)ms.Position;
+        U32(0x04034b50); U16(20); U16(0); U16(0); U16(0); U16(0);
+        U32(0); // crc
+        U32(0); // compressed
+        U32((uint)(ZipArchive.Limits.MaxEntryUncompressed + 1));
+        U16((ushort)name.Length); U16(0);
+        ms.Write(name);
+        var centralOffset = (uint)ms.Position;
+        U32(0x02014b50); U16(20); U16(20); U16(0); U16(0); U16(0); U16(0);
+        U32(0); U32(0); U32((uint)(ZipArchive.Limits.MaxEntryUncompressed + 1));
+        U16((ushort)name.Length); U16(0); U16(0); U16(0); U16(0); U32(0); U32(localOffset);
+        ms.Write(name);
+        var eocdOffset = (uint)ms.Position;
+        U32(0x06054b50); U16(0); U16(0); U16(1); U16(1);
+        U32((uint)(eocdOffset - centralOffset)); U32(centralOffset); U16(0);
+        var ex = Assert.Throws<InventoryException>(() => ZipArchive.Read(ms.ToArray()));
+        Assert.Contains("příliš velká", ex.Message);
+    }
+
+    [Fact]
     public void SlowGapInsideLabelStaysOneScan()
     {
         var assembler = new ScanBurstAssembler { Idle = 1.2 };

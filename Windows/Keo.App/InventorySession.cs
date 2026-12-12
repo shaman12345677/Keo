@@ -88,10 +88,13 @@ public sealed class InventorySession : INotifyPropertyChanged
 
     public InventorySession() => Load();
 
-    public void Import(string path)
+    public void Import(string path) => Import(File.ReadAllBytes(path), Path.GetFileName(path));
+
+    public void Import(byte[] data, string filename)
     {
-        var data = File.ReadAllBytes(path);
-        bundle = InventoryBundle.Load(data, Path.GetFileName(path));
+        var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(filename) ? "Inventura.zip" : filename);
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "Inventura.zip";
+        bundle = InventoryBundle.Load(data, safeName);
         changes.Clear();
         Directory.CreateDirectory(directory);
         File.WriteAllBytes(Path.Combine(directory, "inventory.zip"), data);

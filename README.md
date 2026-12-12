@@ -29,7 +29,7 @@ Na Macu můžete fotit majetek přímo na iPhonu (**Vyfotit na iPhonu**):
 - focení i zrušení na iPhonu ukončí čekání v Keo
 - alternativně **Z alba** (Photos / soubor)
 
-Technicky Mac spouští vnořený `ContinuityHelper.app` (vlastní sandbox + App Group `group.cz.samekt.keo`). Pro App Store / TestFlight je u App ID `cz.samekt.keo` i `cz.samekt.keo.continuityhelper` potřeba App Groups.
+Technicky Mac spouští vnořený `ContinuityHelper.app` (vlastní sandbox + App Group `group.cz.samekt.keo`). JPEG se předává jen přes App Group (ne přes sdílenou pasteboard). Pro App Store / TestFlight je u App ID `cz.samekt.keo` i `cz.samekt.keo.continuityhelper` potřeba App Groups.
 
 ## Windows
 

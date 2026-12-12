@@ -30,32 +30,22 @@ final class KeyableWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-/// Pevná pasteboard (+ App Group soubory) — NSWorkspace často nepředá --session argv.
+/// Přenos jen přes App Group (+ wake notifikace bez JPEG payloadu).
+/// Pojmenovaná pasteboard / public.jpeg záměrně ne — jiné procesy by mohly číst fotky.
 enum ContinuityIPC {
-    static let pasteboardName = NSPasteboard.Name("cz.samekt.keo.continuity.transfer")
-    static let statusType = NSPasteboard.PasteboardType("cz.samekt.keo.continuity.status")
-    static let jpegType = NSPasteboard.PasteboardType("cz.samekt.keo.continuity.jpeg")
     static let appGroupID = "group.cz.samekt.keo"
     static let jpegFileName = "keo-continuity-last.jpg"
     static let statusFileName = "keo-continuity-status.txt"
-
-    static var pasteboard: NSPasteboard { NSPasteboard(name: pasteboardName) }
+    static let darwinName = "cz.samekt.keo.continuity.result" as CFString
 
     static func groupURL(_ name: String) -> URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
             .appendingPathComponent(name)
     }
 
-    static let darwinName = "cz.samekt.keo.continuity.result" as CFString
-
     static func publish(status: String, jpeg: Data? = nil) {
-        let pb = pasteboard
-        pb.clearContents()
         let result: String
         if let jpeg, !jpeg.isEmpty {
-            pb.setData(jpeg, forType: jpegType)
-            pb.setData(jpeg, forType: .init("public.jpeg"))
-            pb.setString("ok", forType: statusType)
             if let url = groupURL(jpegFileName) {
                 try? jpeg.write(to: url, options: .atomic)
             }
@@ -66,7 +56,6 @@ enum ContinuityIPC {
             UserDefaults(suiteName: appGroupID)?.set("ok", forKey: "lastStatus")
             result = "ok"
         } else {
-            pb.setString(status, forType: statusType)
             if let url = groupURL(statusFileName) {
                 try? status.write(to: url, atomically: true, encoding: .utf8)
             }
@@ -76,6 +65,7 @@ enum ContinuityIPC {
             result = status
         }
         UserDefaults(suiteName: appGroupID)?.synchronize()
+        // object jen stavový string (ne JPEG) — budí hosta.
         DistributedNotificationCenter.default().post(
             name: Notification.Name("cz.samekt.keo.continuity.result"),
             object: result
@@ -90,7 +80,6 @@ enum ContinuityIPC {
     }
 
     static func clear() {
-        pasteboard.clearContents()
         try? groupURL(jpegFileName).map { try FileManager.default.removeItem(at: $0) }
         try? groupURL(statusFileName).map { try FileManager.default.removeItem(at: $0) }
         UserDefaults(suiteName: appGroupID)?.removeObject(forKey: "lastJPEG")
@@ -401,7 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             fputs("published jpeg \(jpeg.count) B\n", stderr)
             fflush(stderr)
             stop.pointee = true
-            // Nech Keo čas přečíst pasteboard / App Group (poll 0.35 s).
+            // Nech Keo čas přečíst App Group (poll ~0.25 s).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.terminate(nil) }
         }
     }

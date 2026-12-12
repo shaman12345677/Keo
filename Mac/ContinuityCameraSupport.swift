@@ -3,13 +3,10 @@ import CoreGraphics
 
 /// Continuity Camera přes ContinuityHelper.app (vlastní bundle id + vlastní sandbox).
 /// Spouštění přes NSWorkspace (ne Process/inherit) — vhodné pro TestFlight / Mac App Store.
-/// JPEG + status: pevná pasteboard + App Group soubory / UserDefaults suite.
+/// JPEG + status: jen App Group soubory / UserDefaults suite (bez pojmenované pasteboard).
 enum ContinuityCameraSupport {
     static let helperBundleID = "cz.samekt.keo.continuityhelper"
     static let appGroupID = "group.cz.samekt.keo"
-    static let pasteboardName = NSPasteboard.Name("cz.samekt.keo.continuity.transfer")
-    static let statusType = NSPasteboard.PasteboardType("cz.samekt.keo.continuity.status")
-    static let jpegType = NSPasteboard.PasteboardType("cz.samekt.keo.continuity.jpeg")
     static let jpegFileName = "keo-continuity-last.jpg"
     static let statusFileName = "keo-continuity-status.txt"
 
@@ -56,15 +53,12 @@ enum ContinuityCameraSupport {
         return nil
     }
 
-    static var pasteboard: NSPasteboard { NSPasteboard(name: pasteboardName) }
-
     static func groupURL(_ name: String) -> URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
             .appendingPathComponent(name)
     }
 
     static func clearTransfer() {
-        pasteboard.clearContents()
         try? groupURL(jpegFileName).map { try FileManager.default.removeItem(at: $0) }
         try? groupURL(statusFileName).map { try FileManager.default.removeItem(at: $0) }
         UserDefaults(suiteName: appGroupID)?.removeObject(forKey: "lastJPEG")
@@ -73,8 +67,6 @@ enum ContinuityCameraSupport {
     }
 
     static func readJPEG() -> Data? {
-        if let data = pasteboard.data(forType: jpegType), !data.isEmpty { return data }
-        if let data = pasteboard.data(forType: .init("public.jpeg")), !data.isEmpty { return data }
         if let url = groupURL(jpegFileName), let data = try? Data(contentsOf: url), !data.isEmpty {
             return data
         }
@@ -85,10 +77,6 @@ enum ContinuityCameraSupport {
     }
 
     static func readStatus() -> String? {
-        if let s = pasteboard.string(forType: statusType)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
-            return s
-        }
         if let url = groupURL(statusFileName),
            let s = try? String(contentsOf: url, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {

@@ -12,13 +12,29 @@ public struct ZipEntry: Equatable, Sendable {
 }
 
 public enum ZipArchive {
+    /// Limity proti zip bomb a path traversal (inventura se drží v paměti).
+    public enum Limits {
+        public static let maxArchiveBytes = 80 * 1024 * 1024
+        public static let maxEntryUncompressed = 32 * 1024 * 1024
+        public static let maxTotalUncompressed = 96 * 1024 * 1024
+        public static let maxEntries = 5_000
+        public static let maxCompressionRatio = 100
+    }
+
     public static func read(data: Data) throws -> [ZipEntry] {
+        guard data.count <= Limits.maxArchiveBytes else {
+            throw InventoryError.zipCorrupt("archiv je příliš velký")
+        }
         guard let eocd = findEOCD(data) else { throw InventoryError.notAZip }
         let count = Int(readU16(data, eocd + 10))
+        guard count <= Limits.maxEntries else {
+            throw InventoryError.zipCorrupt("příliš mnoho položek")
+        }
         let directoryOffset = Int(readU32(data, eocd + 16))
         var cursor = directoryOffset
         var entries: [ZipEntry] = []
         entries.reserveCapacity(count)
+        var totalUncompressed = 0
         for _ in 0..<count {
             guard cursor + 46 <= data.count, readU32(data, cursor) == 0x02014b50 else {
                 throw InventoryError.zipCorrupt("centrální adresář")
@@ -42,7 +58,20 @@ public enum ZipArchive {
             if compressedSize == 0xffffffff || uncompressedSize == 0xffffffff {
                 throw InventoryError.zipCorrupt("zip64 není podporovaný")
             }
-            let payload = try readLocal(data: data, offset: localOffset, compressedSize: Int(compressedSize), uncompressedSize: Int(uncompressedSize), method: method, crc: crc)
+            try validateEntryName(name)
+            let uncompressed = Int(uncompressedSize)
+            let compressed = Int(compressedSize)
+            guard uncompressed <= Limits.maxEntryUncompressed else {
+                throw InventoryError.zipCorrupt("položka je příliš velká")
+            }
+            if compressed > 0, uncompressed / compressed > Limits.maxCompressionRatio {
+                throw InventoryError.zipCorrupt("podezřelý kompresní poměr")
+            }
+            totalUncompressed += uncompressed
+            guard totalUncompressed <= Limits.maxTotalUncompressed else {
+                throw InventoryError.zipCorrupt("celková velikost po rozbalení je příliš velká")
+            }
+            let payload = try readLocal(data: data, offset: localOffset, compressedSize: compressed, uncompressedSize: uncompressed, method: method, crc: crc)
             entries.append(ZipEntry(name: name, data: payload))
         }
         return entries
@@ -53,6 +82,7 @@ public enum ZipArchive {
         var central = Data()
         let (time, day) = dosDateTime(date)
         for entry in entries {
+            try validateEntryName(entry.name)
             let nameData = Data(entry.name.utf8)
             guard nameData.count <= Int(UInt16.max) else {
                 throw InventoryError.zipCorrupt("příliš dlouhý název")
@@ -81,6 +111,17 @@ public enum ZipArchive {
         eocd.appendU16(0)
         result.append(eocd)
         return result
+    }
+
+    public static func validateEntryName(_ name: String) throws {
+        guard !name.isEmpty else { throw InventoryError.zipCorrupt("prázdný název položky") }
+        if name.hasPrefix("/") || name.hasPrefix("\\") || name.contains("\0") {
+            throw InventoryError.zipCorrupt("neplatná cesta v zipu")
+        }
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.contains("..") || name.split(separator: "\\").contains("..") {
+            throw InventoryError.zipCorrupt("path traversal v zipu")
+        }
     }
 
     private static func readLocal(data: Data, offset: Int, compressedSize: Int, uncompressedSize: Int, method: UInt16, crc: UInt32) throws -> Data {

@@ -8,13 +8,28 @@ public sealed record ZipEntry(string Name, byte[] Data);
 
 public static class ZipArchive
 {
+    /// Limity proti zip bomb a path traversal (inventura se drží v paměti).
+    public static class Limits
+    {
+        public const int MaxArchiveBytes = 80 * 1024 * 1024;
+        public const int MaxEntryUncompressed = 32 * 1024 * 1024;
+        public const int MaxTotalUncompressed = 96 * 1024 * 1024;
+        public const int MaxEntries = 5_000;
+        public const int MaxCompressionRatio = 100;
+    }
+
     public static List<ZipEntry> Read(byte[] data)
     {
+        if (data.Length > Limits.MaxArchiveBytes)
+            throw new InventoryException("Zip nejde přečíst (archiv je příliš velký).");
         var eocd = FindEocd(data) ?? throw new InventoryException("Soubor není zip s inventurou.");
         var count = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(eocd + 10));
+        if (count > Limits.MaxEntries)
+            throw new InventoryException("Zip nejde přečíst (příliš mnoho položek).");
         var directory = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(eocd + 16));
         var cursor = directory;
         var entries = new List<ZipEntry>(count);
+        var totalUncompressed = 0L;
         for (var i = 0; i < count; i++)
         {
             if (cursor + 46 > data.Length || BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(cursor)) != 0x02014b50)
@@ -36,6 +51,14 @@ public static class ZipArchive
             if (name.EndsWith('/')) continue;
             if (compressedSize == 0xffffffff || uncompressedSize == 0xffffffff)
                 throw new InventoryException("Zip nejde přečíst (zip64 není podporovaný).");
+            ValidateEntryName(name);
+            if (uncompressedSize > Limits.MaxEntryUncompressed)
+                throw new InventoryException("Zip nejde přečíst (položka je příliš velká).");
+            if (compressedSize > 0 && uncompressedSize / compressedSize > Limits.MaxCompressionRatio)
+                throw new InventoryException("Zip nejde přečíst (podezřelý kompresní poměr).");
+            totalUncompressed += uncompressedSize;
+            if (totalUncompressed > Limits.MaxTotalUncompressed)
+                throw new InventoryException("Zip nejde přečíst (celková velikost po rozbalení je příliš velká).");
             var payload = ReadLocal(data, localOffset, (int)compressedSize, (int)uncompressedSize, method, crc);
             entries.Add(new ZipEntry(name, payload));
         }
@@ -49,6 +72,7 @@ public static class ZipArchive
         using var central = new MemoryStream();
         foreach (var entry in entries)
         {
+            ValidateEntryName(entry.Name);
             var name = Encoding.UTF8.GetBytes(entry.Name);
             if (name.Length > ushort.MaxValue) throw new InventoryException("Zip nejde přečíst (příliš dlouhý název).");
             var crc = Crc32(entry.Data);
@@ -75,6 +99,17 @@ public static class ZipArchive
         BinaryPrimitives.WriteUInt32LittleEndian(eocd[16..], directoryOffset);
         result.Write(eocd);
         return result.ToArray();
+    }
+
+    public static void ValidateEntryName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            throw new InventoryException("Zip nejde přečíst (prázdný název položky).");
+        if (name.StartsWith('/') || name.StartsWith('\\') || name.Contains('\0'))
+            throw new InventoryException("Zip nejde přečíst (neplatná cesta v zipu).");
+        var parts = name.Split('/', StringSplitOptions.None);
+        if (parts.Contains("..") || name.Split('\\').Contains(".."))
+            throw new InventoryException("Zip nejde přečíst (path traversal v zipu).");
     }
 
     private static byte[] ReadLocal(byte[] data, int offset, int compressedSize, int uncompressedSize, ushort method, uint crc)
