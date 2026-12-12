@@ -5,6 +5,8 @@ import KeoCore
 private final class KeyGate: @unchecked Sendable {
     var scanning = false
     var editing = false
+    /// Jen když je Keo aktivní — jinak session tap nesmí polykat klávesy cizích app.
+    var appActive = false
 }
 
 private final class EventCarrier: @unchecked Sendable {
@@ -45,7 +47,12 @@ final class MacScanner: ObservableObject {
 
     private func observeEditing() {
         let center = NotificationCenter.default
-        for name in [NSText.didBeginEditingNotification, NSText.didEndEditingNotification] {
+        for name in [
+            NSText.didBeginEditingNotification,
+            NSText.didEndEditingNotification,
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+        ] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.refreshGate()
@@ -185,13 +192,14 @@ final class MacScanner: ObservableObject {
     private func refreshGate() {
         gate.scanning = isScanning
         gate.editing = Self.isEditingText
+        gate.appActive = NSApp.isActive
         if let eventTap, !CGEvent.tapIsEnabled(tap: eventTap) {
             CGEvent.tapEnable(tap: eventTap, enable: true)
         }
     }
 
     /// Čtečka nesmí dojít do seznamu dřív než místní monitor. Při vypnutém
-    /// skenování se klávesa zahodí ještě před oknem, hledání v poli zůstane.
+    /// skenování se klávesa zahodí ještě před oknem Keo; cizí aplikace vždy propustí.
     private func installTap() {
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
         let info = Unmanaged.passUnretained(gate).toOpaque()
@@ -206,6 +214,8 @@ final class MacScanner: ObservableObject {
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     return Unmanaged.passUnretained(event)
                 }
+                // Bez aktivního Keo nikdy nepolykat — oprava globálního DoS klávesnice.
+                if !gate.appActive { return Unmanaged.passUnretained(event) }
                 if gate.scanning || gate.editing { return Unmanaged.passUnretained(event) }
                 let flags = event.flags
                 if flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate) {

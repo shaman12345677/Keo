@@ -39,6 +39,8 @@ public static class WinScanner
     private static IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
     {
         if (code < 0 || assembler == null) return CallNextHookEx(hook, code, wParam, lParam);
+        // Nikdy nepolykat klávesy cizích aplikací — jen když je Keo v popředí.
+        if (!IsOurWindowForeground()) return CallNextHookEx(hook, code, wParam, lParam);
         var message = wParam.ToInt32();
         var info = Marshal.PtrToStructure<KbdLlHook>(lParam);
         var extended = (info.flags & LlkhfExtended) != 0;
@@ -74,6 +76,14 @@ public static class WinScanner
         }
         Deliver(assembler.PushForced(character.Value, time), time);
         return (IntPtr)1;
+    }
+
+    private static bool IsOurWindowForeground()
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return false;
+        _ = GetWindowThreadProcessId(hwnd, out var pid);
+        return pid == GetCurrentProcessId();
     }
 
     private static void Deliver(List<ScanBurstStep> steps, double time)
@@ -120,4 +130,13 @@ public static class WinScanner
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentProcessId();
 }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Avalonia.Controls;
 using Avalonia.Threading;
 
@@ -10,11 +11,18 @@ namespace Keo;
 public static class UpdateChecker
 {
     private static readonly HttpClient Http = CreateClient();
+    private static readonly Regex SafeVersion = new(@"^\d+(\.\d+){0,3}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static async Task CheckAsync(Window owner, bool manual)
     {
         try
         {
+            if (!IsAllowedApiUrl(AppVersion.LatestApiUrl))
+            {
+                if (manual) await Confirm(owner, "Aktualizace", "Kontrola aktualizací je zablokovaná.", "Neplatná adresa API.", "OK", null);
+                return;
+            }
+
             using var response = await Http.GetAsync(AppVersion.LatestApiUrl);
             if (!response.IsSuccessStatusCode)
             {
@@ -37,13 +45,28 @@ public static class UpdateChecker
             var tag = document.RootElement.GetProperty("tag_name").GetString() ?? "";
             var remote = Normalize(tag);
             var local = Normalize(AppVersion.Display);
+            if (!SafeVersion.IsMatch(remote))
+            {
+                if (manual)
+                {
+                    await Confirm(
+                        owner,
+                        "Aktualizace",
+                        "Neplatný formát verze na GitHubu.",
+                        $"Tag: {tag}",
+                        "OK",
+                        null);
+                }
+                return;
+            }
+
             if (IsNewer(remote, local))
             {
                 var open = await Confirm(
                     owner,
                     "Dostupná aktualizace",
                     $"Je dostupná nová verze {remote}.",
-                    "Automatická instalace na Windows není k dispozici. Otevřete stahování a rozbalte nový zip přes starou složku.",
+                    "Automatická instalace na Windows není k dispozici. Otevřete stahování a rozbalte nový zip přes starou složku. EXE z Releases bývá nepodepsané — ověřte zdroj (GitHub shaman12345677/Keo).",
                     "Otevřít stahování",
                     "Později");
                 if (open) OpenReleases(remote);
@@ -80,9 +103,16 @@ public static class UpdateChecker
         var url = string.IsNullOrWhiteSpace(version)
             ? AppVersion.ReleasesUrl
             : $"{AppVersion.ReleasesUrl}/tag/v{Normalize(version)}";
+        if (!TryGetAllowedBrowserUrl(url, out var uri))
+            return;
         try
         {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            // Jen allowlistnutá https URL — žádná shell interpolace.
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri.AbsoluteUri,
+                UseShellExecute = true
+            });
         }
         catch
         {
@@ -96,6 +126,32 @@ public static class UpdateChecker
             await Task.Delay(delayMs);
             await Dispatcher.UIThread.InvokeAsync(() => CheckAsync(owner, manual: false));
         });
+
+    internal static bool IsAllowedApiUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttps
+        && uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)
+        && uri.AbsolutePath.Equals("/repos/shaman12345677/Keo/releases/latest", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool TryGetAllowedBrowserUrl(string url, out Uri uri)
+    {
+        uri = null!;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed)) return false;
+        if (parsed.Scheme != Uri.UriSchemeHttps) return false;
+        if (!parsed.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return false;
+        var path = parsed.AbsolutePath.TrimEnd('/');
+        if (!path.Equals("/shaman12345677/Keo/releases", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/shaman12345677/Keo/releases/tag/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (path.StartsWith("/shaman12345677/Keo/releases/tag/", StringComparison.OrdinalIgnoreCase))
+        {
+            var tag = path["/shaman12345677/Keo/releases/tag/".Length..];
+            if (tag.StartsWith("v", StringComparison.OrdinalIgnoreCase)) tag = tag[1..];
+            if (!SafeVersion.IsMatch(tag)) return false;
+        }
+        uri = parsed;
+        return true;
+    }
 
     private static HttpClient CreateClient()
     {

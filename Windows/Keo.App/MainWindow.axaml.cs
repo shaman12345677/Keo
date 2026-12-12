@@ -233,9 +233,8 @@ public partial class MainWindow : Window
         await using var stream = await file.OpenReadAsync();
         using var memory = new MemoryStream();
         await stream.CopyToAsync(memory);
-        var temp = Path.Combine(Path.GetTempPath(), file.Name);
-        await File.WriteAllBytesAsync(temp, memory.ToArray());
-        session.Import(temp);
+        // Bez zápisu do %TEMP% pod nesanitizovaným jménem — data rovnou do session.
+        session.Import(memory.ToArray(), file.Name ?? "Inventura.zip");
     }
 
     private async Task Export()

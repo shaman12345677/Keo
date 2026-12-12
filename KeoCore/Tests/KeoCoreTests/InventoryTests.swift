@@ -203,6 +203,43 @@ final class InventoryTests: XCTestCase {
         XCTAssertEqual(index.match("V:2").map(\.id), [])
     }
 
+    func testZipRejectsPathTraversalName() {
+        XCTAssertThrowsError(try ZipArchive.validateEntryName("../evil.xml"))
+        XCTAssertThrowsError(try ZipArchive.validateEntryName("/abs.xml"))
+        XCTAssertThrowsError(try ZipArchive.validateEntryName("a\\..\\b.xml"))
+    }
+
+    func testZipRejectsOversizedUncompressedClaim() throws {
+        var data = Data()
+        func u16(_ v: UInt16) { data.append(UInt8(v & 0xff)); data.append(UInt8(v >> 8)) }
+        func u32(_ v: UInt32) {
+            data.append(UInt8(v & 0xff))
+            data.append(UInt8((v >> 8) & 0xff))
+            data.append(UInt8((v >> 16) & 0xff))
+            data.append(UInt8((v >> 24) & 0xff))
+        }
+        let name = Data("bomb.txt".utf8)
+        let localOffset = UInt32(data.count)
+        u32(0x04034b50); u16(20); u16(0); u16(0); u16(0); u16(0)
+        u32(0); u32(0); u32(UInt32(ZipArchive.Limits.maxEntryUncompressed + 1))
+        u16(UInt16(name.count)); u16(0)
+        data.append(name)
+        let centralOffset = UInt32(data.count)
+        u32(0x02014b50); u16(20); u16(20); u16(0); u16(0); u16(0); u16(0)
+        u32(0); u32(0); u32(UInt32(ZipArchive.Limits.maxEntryUncompressed + 1))
+        u16(UInt16(name.count)); u16(0); u16(0); u16(0); u16(0); u32(0); u32(localOffset)
+        data.append(name)
+        let eocdOffset = UInt32(data.count)
+        u32(0x06054b50); u16(0); u16(0); u16(1); u16(1)
+        u32(eocdOffset - centralOffset); u32(centralOffset); u16(0)
+        XCTAssertThrowsError(try ZipArchive.read(data: data)) { error in
+            guard let err = error as? InventoryError else {
+                return XCTFail("expected InventoryError")
+            }
+            XCTAssertEqual(err, .zipCorrupt("položka je příliš velká"))
+        }
+    }
+
     func testSampleInventoryKeepsOriginalDates() throws {
         let candidates = [
             "/tmp/keo4/in.zip",

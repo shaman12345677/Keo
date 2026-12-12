@@ -12,3 +12,19 @@ Windows/dist/
 Windows/portable/
 Windows/*.zip
 Windows/*.exe
+
+# Secrets / certifikáty / provisioning — nikdy do gitu
+.env
+.env.*
+!.env.example
+Secrets.xcconfig
+*Secret*.xcconfig
+*.pem
+*.p12
+*.pfx
+*.key
+*.mobileprovision
+*.provisionprofile
+GoogleService-Info.plist
+**/secrets/
+**/credentials/
